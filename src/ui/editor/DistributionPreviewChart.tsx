@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ResolvedWheel } from '../../core/types';
+import { formatBackendAnnotatedValue } from '../../core/valueFormat';
 import { i18n } from '../../core/i18n';
 
 export interface DistributionPreviewChartProps {
@@ -99,7 +100,7 @@ export const DistributionPreviewChart: React.FC<DistributionPreviewChartProps> =
                 fill={slice.color}
                 opacity={0.86}
               >
-                <title>{`${slice.label}: ${pct}% (权重 ${slice.weight.toFixed(2)})`}</title>
+                <title>{`${formatBackendAnnotatedValue(slice.label, slice.value, slice.rawValueLabel)}: ${pct}% (权重 ${slice.weight.toFixed(2)})`}</title>
               </rect>
 
               {slices.length <= 10 && (

@@ -8,12 +8,15 @@ import type { SpinProject, SpinRecord } from '../core/types';
 export interface IStorageAdapter {
   loadProject(): SpinProject | null;
   saveProject(project: SpinProject): void;
+  isProjectCustomized(): boolean;
+  setProjectCustomized(customized: boolean): void;
   loadHistory(projectId: string): SpinRecord[];
   saveHistory(projectId: string, records: SpinRecord[]): void;
   clearHistory(projectId: string): void;
 }
 
 const PROJECT_STORAGE_KEY = 'projectspin:active_project:v1';
+const PRESET_DIRTY_KEY = 'projectspin:preset_dirty:v1';
 const HISTORY_PREFIX = 'projectspin:history:v1:';
 
 export class LocalStorageAdapter implements IStorageAdapter {
@@ -34,6 +37,26 @@ export class LocalStorageAdapter implements IStorageAdapter {
       localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(project));
     } catch {
       // 忽略无痕模式或配额超限错误
+    }
+  }
+
+  isProjectCustomized(): boolean {
+    try {
+      return localStorage.getItem(PRESET_DIRTY_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  setProjectCustomized(customized: boolean): void {
+    try {
+      if (customized) {
+        localStorage.setItem(PRESET_DIRTY_KEY, '1');
+      } else {
+        localStorage.removeItem(PRESET_DIRTY_KEY);
+      }
+    } catch {
+      // 忽略无痕模式或存储受限错误
     }
   }
 
@@ -65,6 +88,53 @@ export class LocalStorageAdapter implements IStorageAdapter {
   }
 }
 
+export type InitialProjectResolution =
+  | { project: SpinProject; status: 'default' | 'stored' }
+  | { project: SpinProject; status: 'auto-upgraded'; latestRevision: number }
+  | { project: SpinProject; status: 'update-available'; latestRevision: number };
+
+function deepCloneProject(project: SpinProject): SpinProject {
+  return JSON.parse(JSON.stringify(project)) as SpinProject;
+}
+
+/**
+ * 解析应用启动时的初始套盘：
+ * - 若本地缓存对应某内置预设且代码库中的 presetRevision 已更新：
+ *   - 用户未手动编辑过预设：自动无感升级至最新版，彻底杜绝旧缓存遮蔽新联动规则；
+ *   - 用户已手动编辑过预设：保留用户自定义副本并标记有可用更新。
+ */
+export function resolveInitialProject(
+  stored: SpinProject | null,
+  isCustomized: boolean,
+  findPreset: (id: string) => SpinProject | undefined,
+  defaultPreset: SpinProject
+): InitialProjectResolution {
+  if (!stored) {
+    return { project: deepCloneProject(defaultPreset), status: 'default' };
+  }
+
+  const builtin = findPreset(stored.id);
+  const latestRev = builtin?.presetRevision ?? 0;
+  const storedRev = stored.presetRevision ?? 0;
+
+  if (builtin && latestRev > storedRev) {
+    if (!isCustomized) {
+      return {
+        project: deepCloneProject(builtin),
+        status: 'auto-upgraded',
+        latestRevision: latestRev,
+      };
+    }
+    return {
+      project: stored,
+      status: 'update-available',
+      latestRevision: latestRev,
+    };
+  }
+
+  return { project: stored, status: 'stored' };
+}
+
 /** 导出套盘为可分享的格式化 JSON 字符串 */
 export function exportProjectToJson(project: SpinProject): string {
   return JSON.stringify(project, null, 2);
@@ -86,6 +156,10 @@ export function importProjectFromJson(raw: string): SpinProject {
     name: parsed.name,
     description: parsed.description,
     schemaVersion: parsed.schemaVersion ?? 1,
+    ...(typeof parsed.presetRevision === 'number' &&
+    Number.isFinite(parsed.presetRevision)
+      ? { presetRevision: parsed.presetRevision }
+      : {}),
     wheels: parsed.wheels,
     globalTagRules: parsed.globalTagRules ?? [],
   };

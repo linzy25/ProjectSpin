@@ -12,7 +12,56 @@ const MIN_TICK_INTERVAL_MS = 42;
 const TICK_DURATION_SEC = 0.024;
 const TICK_TAIL_FADE_SEC = 0.003;
 const WIN_CHIME_DURATION_SEC = 0.9;
-const WIN_SPEECH_DELAY_MS = 340;
+
+const MALE_VOICE_RE =
+  /kangkang|yunxi|yunyang|yunjian|yunze|yunjie|yunfeng|danny|zhiwei|male|男/i;
+const DEADPAN_FEMALE_RE =
+  /huihui|yaoyao|ting-?ting|lili|sin-?ji|mei-?jia|google\s*普通话/i;
+const GENERAL_FEMALE_RE =
+  /xiaoxiao|xiaoyi|xiaohan|xiaomo|xiaoxuan|xiaorui|hanhan|yating|female|女/i;
+
+/**
+ * 优先匹配平淡、少情绪起伏的经典中文女声（类似「小决定」机械播报声线），
+ * 排除已知男声，并将平淡经典女声排在富有情感的神经拟真女声之前。
+ */
+export function selectDeadpanFemaleVoice(
+  providedVoices?: SpeechSynthesisVoice[]
+): SpeechSynthesisVoice | null {
+  let list = providedVoices;
+  if (!list) {
+    if (
+      typeof window === 'undefined' ||
+      !('speechSynthesis' in window) ||
+      !window.speechSynthesis
+    ) {
+      return null;
+    }
+    try {
+      list = window.speechSynthesis.getVoices();
+    } catch {
+      return null;
+    }
+  }
+
+  const zhVoices = list.filter((v) => /^zh/i.test(v.lang));
+  if (zhVoices.length === 0) return null;
+
+  const nonMale = zhVoices.filter((v) => !MALE_VOICE_RE.test(v.name));
+  const pool = nonMale.length > 0 ? nonMale : zhVoices;
+  const isMandarin = (v: SpeechSynthesisVoice) => /^zh[-_]?cn\b/i.test(v.lang);
+
+  const tier1 = pool.filter((v) => DEADPAN_FEMALE_RE.test(v.name));
+  if (tier1.length > 0) {
+    return tier1.find(isMandarin) ?? tier1[0];
+  }
+
+  const tier2 = pool.filter((v) => GENERAL_FEMALE_RE.test(v.name));
+  if (tier2.length > 0) {
+    return tier2.find(isMandarin) ?? tier2[0];
+  }
+
+  return pool.find(isMandarin) ?? nonMale[0] ?? zhVoices[0] ?? null;
+}
 
 function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -255,11 +304,29 @@ class SpinSoundEngine {
   private winBuffer: AudioBuffer | null = null;
   private cachedCtxForBuffer: AudioContext | null = null;
   private lastTickTimeMs = -Infinity;
-  private speechTimerId: number | null = null;
+  private voiceListenerBound = false;
 
   enabled = true;
-  /** 可选：停转后是否使用浏览器中文语音播报中奖结果（默认关闭） */
-  speakResult = false;
+  /** 停转后是否用平淡女声朗读抽中的结果（默认开启，可在设置中关闭） */
+  speakResult = true;
+
+  private initVoiceListener(): void {
+    if (this.voiceListenerBound || typeof window === 'undefined') return;
+    try {
+      if (!('speechSynthesis' in window) || !window.speechSynthesis) return;
+      const synth = window.speechSynthesis;
+      // 触发浏览器异步加载系统语音列表
+      synth.getVoices();
+      if (typeof synth.addEventListener === 'function') {
+        synth.addEventListener('voiceschanged', () => {
+          selectDeadpanFemaleVoice();
+        });
+      }
+      this.voiceListenerBound = true;
+    } catch {
+      // 静默忽略不支持事件监听的宿主环境
+    }
+  }
 
   private ensureContext(): AudioContext | null {
     if (!this.enabled || typeof window === 'undefined') return null;
@@ -297,6 +364,7 @@ class SpinSoundEngine {
       this.cachedCtxForBuffer = this.ctx;
     }
 
+    this.initVoiceListener();
     return this.ctx;
   }
 
@@ -343,53 +411,84 @@ class SpinSoundEngine {
     src.buffer = this.winBuffer;
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.setValueAtTime(0.18, now);
 
     src.connect(gain);
     gain.connect(this.masterInput);
     src.start(now);
 
     if (this.speakResult && label) {
-      this.stopSpeech();
-      if (typeof window !== 'undefined') {
-        this.speechTimerId = window.setTimeout(() => {
-          this.speechTimerId = null;
-          this.speakWinner(label);
-        }, WIN_SPEECH_DELAY_MS);
-      }
+      this.speakWinner(label);
     }
   }
 
-  /** 取消挂起或正在朗读的结果语音 */
+  /** 检测当前运行环境是否支持系统语音合成 */
+  isSpeechSupported(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      return (
+        'speechSynthesis' in window &&
+        Boolean(window.speechSynthesis) &&
+        typeof SpeechSynthesisUtterance !== 'undefined'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /** 返回当前匹配到的平淡中文女声名称（未加载或不支持时返回 null） */
+  getMatchedVoiceName(): string | null {
+    this.initVoiceListener();
+    return selectDeadpanFemaleVoice()?.name ?? null;
+  }
+
+  /** 试听一次结束结果语音播报（忽略静音状态，便于设置页实时调试） */
+  previewVoice(sampleText = '一千米以内'): void {
+    this.speakWinner(sampleText, true);
+  }
+
+  /** 检测当前是否正在进行语音朗读或排队等待朗读 */
+  isSpeaking(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+      return Boolean(synth && (synth.speaking || synth.pending));
+    } catch {
+      return false;
+    }
+  }
+
+  /** 若当前正在或等待朗读，取消上一段语音 */
   stopSpeech(): void {
     if (typeof window === 'undefined') return;
-    if (this.speechTimerId !== null) {
-      window.clearTimeout(this.speechTimerId);
-      this.speechTimerId = null;
-    }
     try {
-      if ('speechSynthesis' in window && window.speechSynthesis) {
-        window.speechSynthesis.cancel();
+      const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+      if (synth && (synth.speaking || synth.pending)) {
+        synth.cancel();
       }
     } catch {
       // 忽略部分宿主环境中 speechSynthesis 被禁用导致的异常
     }
   }
 
-  private speakWinner(label: string): void {
-    if (!this.enabled || !this.speakResult || typeof window === 'undefined') return;
+  private speakWinner(label: string, ignoreMute = false): void {
+    if (typeof window === 'undefined') return;
+    if (!ignoreMute && (!this.enabled || !this.speakResult)) return;
+    if (!this.isSpeechSupported()) return;
+
     try {
-      if (
-        !('speechSynthesis' in window) ||
-        !window.speechSynthesis ||
-        typeof SpeechSynthesisUtterance === 'undefined'
-      ) {
-        return;
-      }
+      this.initVoiceListener();
+      this.stopSpeech();
+      const voice = selectDeadpanFemaleVoice();
       const utter = new SpeechSynthesisUtterance(label);
-      utter.lang = 'zh-CN';
-      utter.rate = 1.05;
-      utter.volume = 0.85;
+      utter.lang = voice?.lang || 'zh-CN';
+      if (voice) {
+        utter.voice = voice;
+      }
+      // 略平微降调 + 稍干脆语速，贴合参考视频里没有起伏的机械女声播报
+      utter.rate = 1.08;
+      utter.pitch = 0.94;
+      utter.volume = 0.92;
       window.speechSynthesis.speak(utter);
     } catch {
       // 静默忽略不支持语音合成的环境

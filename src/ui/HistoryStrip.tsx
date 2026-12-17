@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { RotateCcw } from 'lucide-react';
 import type { SpinRecord } from '../core/types';
+import { formatBackendAnnotatedValue } from '../core/valueFormat';
 import { i18n } from '../core/i18n';
 
 export interface HistoryStripProps {
@@ -22,6 +23,17 @@ export const HistoryStrip: React.FC<HistoryStripProps> = ({
   onClearHistory,
 }) => {
   const t = i18n.dict.history;
+  const chipsRef = useRef<HTMLDivElement | null>(null);
+  const prevCountRef = useRef(records.length);
+
+  // 长局新增抽签结果时自动滚到最右侧，保证最新属性始终可见
+  useEffect(() => {
+    const el = chipsRef.current;
+    if (el && records.length > prevCountRef.current) {
+      el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+    }
+    prevCountRef.current = records.length;
+  }, [records.length]);
 
   return (
     <div className="history-strip">
@@ -46,16 +58,25 @@ export const HistoryStrip: React.FC<HistoryStripProps> = ({
       {records.length === 0 ? (
         <div className="history-empty">{t.empty}</div>
       ) : (
-        <div className="history-chips">
+        <div ref={chipsRef} className="history-chips">
           {records.map((rec) => {
             const isCurrent = rec.wheelId === activeWheelId;
+            const annotated = formatBackendAnnotatedValue(
+              rec.label,
+              rec.value,
+              rec.rawValueLabel
+            );
+            const chipTitle =
+              annotated !== rec.label
+                ? `${annotated} · ${t.clickToJump}`
+                : t.clickToJump;
             return (
               <button
                 key={rec.wheelId}
                 type="button"
                 className={`history-chip ${isCurrent ? 'is-current' : ''}`}
                 onClick={() => onSelectWheel(rec.wheelId)}
-                title={t.clickToJump}
+                title={chipTitle}
               >
                 <span className="history-dot" style={{ backgroundColor: rec.color }} />
                 <span className="history-chip-key">{rec.wheelName}</span>

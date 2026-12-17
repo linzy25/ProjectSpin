@@ -21,6 +21,7 @@ export const LIFE_PROFILE_PRESET: SpinProject = {
   name: '随机人生档案（联动版）',
   description: '演示前置结果联动、权重<=0自动隐藏、数字正态分布与隐藏支线跳转',
   schemaVersion: 1,
+  presetRevision: 1,
   wheels: [
     {
       id: 'w_origin',

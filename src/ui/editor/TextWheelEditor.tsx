@@ -1,27 +1,94 @@
-import React, { useRef, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Columns3, Plus, Trash2 } from 'lucide-react';
 import type {
   ResolvedWheel,
-  SpinContext,
   WheelConfig,
   WheelItem,
 } from '../../core/types';
 import { DEFAULT_WHEEL_PALETTE, pickSliceColor } from '../../core/palette';
-import { defaultWheelEngine } from '../../core/WheelEngine';
+import {
+  formatBackendAnnotatedValue,
+  resolveTextItemRawValueLabel,
+} from '../../core/valueFormat';
 import { i18n } from '../../core/i18n';
 import {
   parseBatchTextToItems,
   serializeItemsToBatchText,
 } from './textBatchParser';
-import { DistributionPreviewChart } from './DistributionPreviewChart';
 import { VariableChipBar, type UpstreamVarItem } from './VariableChipBar';
+
+/** 可选背后数值输入框（留空恢复文字值；支持输入小数与负数） */
+const OptionalNumericInput: React.FC<{
+  value: number | undefined;
+  placeholder?: string;
+  className?: string;
+  onFocus?: () => void;
+  onCommit: (next: number | undefined) => void;
+}> = ({ value, placeholder, className, onFocus, onCommit }) => {
+  const [text, setText] = useState(value !== undefined ? String(value) : '');
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(value !== undefined ? String(value) : '');
+    }
+  }, [value, focused]);
+
+  const handleChange = (raw: string) => {
+    setText(raw);
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      onCommit(undefined);
+      return;
+    }
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        onCommit(parsed);
+      }
+    }
+  };
+
+  const handleBlur = () => {
+    setFocused(false);
+    const trimmed = text.trim();
+    if (trimmed === '') {
+      onCommit(undefined);
+      setText('');
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) {
+      onCommit(parsed);
+      setText(String(parsed));
+    } else {
+      setText(value !== undefined ? String(value) : '');
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className={className}
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => {
+        setFocused(true);
+        onFocus?.();
+      }}
+      onChange={(e) => handleChange(e.target.value)}
+      onBlur={handleBlur}
+    />
+  );
+};
 
 export interface TextWheelEditorProps {
   wheel: WheelConfig;
   allWheels: WheelConfig[];
-  context: SpinContext;
   availableVars: UpstreamVarItem[];
   resolvedPreview: ResolvedWheel;
+  onAddItemColumnRule?: (itemId: string) => void;
   onChange: (next: WheelConfig) => void;
 }
 
@@ -35,9 +102,9 @@ type TextEditMode = 'batch' | 'detail';
 export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
   wheel,
   allWheels,
-  context,
   availableVars,
   resolvedPreview,
+  onAddItemColumnRule,
   onChange,
 }) => {
   const t = i18n.dict.editor;
@@ -182,25 +249,17 @@ export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
                 ? item.weightExpr
                 : String(item.weight ?? 1);
 
-            // 检查当前是否在上下文中因 <=0 被自动隐藏
-            let isHidden = !visibleSliceIds.has(item.id);
-            if (item.weightExpr?.trim()) {
-              const evalVal = defaultWheelEngine.evaluator.evaluateNumber(
-                item.weightExpr,
-                {
-                  variables: context.variables,
-                  locals: {
-                    i: idx,
-                    n: items.length,
-                    x: typeof item.value === 'number' ? item.value : idx,
-                  },
-                },
-                0
-              );
-              isHidden = evalVal <= 0;
-            } else {
-              isHidden = (item.weight ?? 1) <= 0;
-            }
+            // 检查当前是否在上下文中因权重 <= 0（含分列乘数 ×0）被自动隐藏
+            const isHidden = !visibleSliceIds.has(item.id);
+            const itemColRuleCount = (wheel.sourceColumnRules ?? []).filter(
+              (r) => r.scope === 'item' && r.targetItemId === item.id
+            ).length;
+
+            const rawNumLabel = resolveTextItemRawValueLabel(item.label, item.value);
+            const numericBadgeText =
+              typeof item.value === 'number' && rawNumLabel
+                ? formatBackendAnnotatedValue(item.label, item.value, rawNumLabel)
+                : null;
 
             return (
               <div
@@ -222,12 +281,15 @@ export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
                     placeholder={t.itemLabelPlaceholder}
                     value={item.label}
                     onFocus={() => setActiveRowIndex(idx)}
-                    onChange={(e) =>
-                      updateItem(idx, {
-                        label: e.target.value,
-                        value: e.target.value,
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextLabel = e.target.value;
+                      updateItem(
+                        idx,
+                        typeof item.value === 'number'
+                          ? { label: nextLabel }
+                          : { label: nextLabel, value: nextLabel }
+                      );
+                    }}
                   />
 
                   <input
@@ -250,6 +312,29 @@ export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
                 </div>
 
                 <div className="text-item-sub">
+                  <label className="numeric-val-wrap">
+                    <span>{t.backingNumberPrefix}</span>
+                    <OptionalNumericInput
+                      className="item-numval-input mono-input"
+                      placeholder={t.backingNumberPlaceholder}
+                      value={typeof item.value === 'number' ? item.value : undefined}
+                      onFocus={() => setActiveRowIndex(idx)}
+                      onCommit={(nextNum) =>
+                        updateItem(idx, {
+                          value: nextNum !== undefined ? nextNum : item.label,
+                        })
+                      }
+                    />
+                  </label>
+
+                  {numericBadgeText && (
+                    <span className="numeric-alias-badge" title={numericBadgeText}>
+                      {numericBadgeText}
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-item-sub">
                   <label className="jump-select-wrap">
                     <span>{t.jumpPrefix}</span>
                     <select
@@ -269,6 +354,21 @@ export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
                     </select>
                   </label>
 
+                  {onAddItemColumnRule && otherWheels.length > 0 && (
+                    <button
+                      type="button"
+                      className={`item-col-rule-btn ${itemColRuleCount > 0 ? 'has-rules' : ''}`}
+                      onClick={() => onAddItemColumnRule(item.id)}
+                      title="为该选项配置前置盘分列乘数"
+                    >
+                      <Columns3 size={11} />
+                      <span>
+                        {t.itemColumnBtn}
+                        {itemColRuleCount > 0 ? ` (${itemColRuleCount})` : ''}
+                      </span>
+                    </button>
+                  )}
+
                   {isHidden && (
                     <span className="hidden-status-tag">{t.hiddenBadge}</span>
                   )}
@@ -287,8 +387,6 @@ export const TextWheelEditor: React.FC<TextWheelEditorProps> = ({
           </button>
         </div>
       )}
-
-      <DistributionPreviewChart resolved={resolvedPreview} />
     </div>
   );
 };

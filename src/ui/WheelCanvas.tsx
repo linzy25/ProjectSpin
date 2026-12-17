@@ -17,6 +17,8 @@ export interface WheelCanvasProps {
   onSpinComplete: (slice: ResolvedSlice) => void;
   /** 点击圆盘本体也能触发旋转 */
   onWheelClick?: () => void;
+  /** 单次旋转动画时长（毫秒，默认 3850） */
+  spinDurationMs?: number;
 }
 
 const SPIN_DURATION_MS = 3850;
@@ -38,6 +40,7 @@ export const WheelCanvas: React.FC<WheelCanvasProps> = ({
   onPointerChange,
   onSpinComplete,
   onWheelClick,
+  spinDurationMs = SPIN_DURATION_MS,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -262,14 +265,21 @@ export const WheelCanvas: React.FC<WheelCanvasProps> = ({
     let deltaToTarget = targetMod - currentMod;
     if (deltaToTarget <= 0) deltaToTarget += twoPi;
 
-    // 5~6 圈干脆起步 + 3.25 次幂阻尼缓出，还原参考视频 3.85s 悬念节奏
-    const extraSpins = (5 + Math.floor(Math.random() * 2)) * twoPi;
+    // 按时长动态匹配旋转圈数：标准 3.85s 保持 5~6 圈悬念节奏，极速模式减圈防模糊
+    const durationMs = Math.max(300, spinDurationMs ?? SPIN_DURATION_MS);
+    const spinTurns =
+      durationMs <= 1100
+        ? 2
+        : durationMs <= 2200
+          ? 3 + Math.floor(Math.random() * 2)
+          : 5 + Math.floor(Math.random() * 2);
+    const extraSpins = spinTurns * twoPi;
     const totalDelta = extraSpins + deltaToTarget;
     const startTime = performance.now();
 
     const step = (now: number) => {
       const elapsed = now - startTime;
-      const t = Math.min(1, elapsed / SPIN_DURATION_MS);
+      const t = Math.min(1, elapsed / durationMs);
       const eased = 1 - Math.pow(1 - t, EASE_OUT_POWER);
       const currentRot = startRotation + totalDelta * eased;
       rotationRef.current = currentRot;

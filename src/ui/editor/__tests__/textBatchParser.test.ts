@@ -97,4 +97,48 @@ describe('textBatchParser 批量快写解析器', () => {
     const uVal = evaluator.evaluateNumber(uFormula, scope, -1);
     expect(uVal).toBeGreaterThan(0.15);
   });
+
+  it('支持「名称=数值」格式设背后数值，并在批量快写往返时无损保留', () => {
+    const input = [
+      '中等体重=65 : 2',
+      '偏轻=45 : @身高 < 165 ? 3 : 1',
+      '普通文字 : 1.5',
+    ].join('\n');
+
+    const parsed = parseBatchTextToItems(input, [
+      {
+        id: 'keep_mid',
+        label: '中等体重',
+        color: '#2F80ED',
+        tags: ['体重'],
+        jumpToWheelId: 'w_next',
+      },
+    ]);
+
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({
+      id: 'keep_mid',
+      label: '中等体重',
+      value: 65,
+      weight: 2,
+      color: '#2F80ED',
+      tags: ['体重'],
+      jumpToWheelId: 'w_next',
+    });
+    expect(parsed[1]).toMatchObject({
+      label: '偏轻',
+      value: 45,
+      weightExpr: '@身高 < 165 ? 3 : 1',
+    });
+    expect(parsed[2]).toMatchObject({
+      label: '普通文字',
+      value: '普通文字',
+      weight: 1.5,
+    });
+
+    const roundTripText = serializeItemsToBatchText(parsed);
+    expect(roundTripText).toBe(
+      '中等体重=65 : 2\n偏轻=45 : @身高 < 165 ? 3 : 1\n普通文字 : 1.5'
+    );
+  });
 });

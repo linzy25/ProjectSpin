@@ -1,4 +1,7 @@
 import type {
+  DistributionConfig,
+  NumericDistributionDelta,
+  NumericWheelSpec,
   ResolvedSlice,
   ResolvedWheel,
   SpinContext,
@@ -12,12 +15,18 @@ import {
   DistributionRegistry,
 } from './distributions/DistributionRegistry';
 import {
+  findMatchedColumnForRule,
   ItemMultiplierModifier,
   ModifierPipeline,
+  SourceColumnMultiplierModifier,
   TagRuleMultiplierModifier,
 } from './modifiers/ModifierPipeline';
 import type { CandidateSlice } from './modifiers/IWeightModifier';
 import { pickSliceColor } from './palette';
+import {
+  resolveNumericSliceDisplay,
+  resolveTextItemRawValueLabel,
+} from './valueFormat';
 
 const MAX_NUMERIC_SLICES = 120;
 
@@ -43,6 +52,7 @@ export class WheelEngine {
     this.pipeline = new ModifierPipeline();
     this.pipeline.register(new ItemMultiplierModifier());
     this.pipeline.register(new TagRuleMultiplierModifier(this.evaluator));
+    this.pipeline.register(new SourceColumnMultiplierModifier());
   }
 
   /** 根据历史抽取记录生成变量上下文（越新的记录覆盖同名旧记录） */
@@ -63,7 +73,7 @@ export class WheelEngine {
   ): ResolvedWheel {
     const rawCandidates =
       wheel.mode === 'numeric'
-        ? this.buildNumericCandidates(wheel, context)
+        ? this.buildNumericCandidates(wheel, project, context)
         : this.buildTextCandidates(wheel, context);
 
     const modified = this.pipeline.run(rawCandidates, wheel, project, context);
@@ -89,6 +99,7 @@ export class WheelEngine {
         id: item.id,
         label: item.label,
         value: item.value,
+        rawValueLabel: item.rawValueLabel,
         weight: item.weight,
         probability,
         startAngle,
@@ -181,10 +192,12 @@ export class WheelEngine {
         );
       }
 
+      const resolvedValue = item.value !== undefined ? item.value : item.label;
       return {
         id: item.id,
         label: item.label,
-        value: item.value !== undefined ? item.value : item.label,
+        value: resolvedValue,
+        rawValueLabel: resolveTextItemRawValueLabel(item.label, resolvedValue),
         weight: baseWeight,
         color: item.color,
         tags: item.tags ?? [],
@@ -194,18 +207,59 @@ export class WheelEngine {
     });
   }
 
-  private buildNumericCandidates(wheel: WheelConfig, context: SpinContext): CandidateSlice[] {
-    const spec = wheel.numeric;
-    if (!spec) return [];
+  /** 枚举指定转盘的全部基础选项目录（供前置盘分列乘数编辑器列举候选值） */
+  getWheelOptionCatalog(
+    wheel: WheelConfig,
+    context?: SpinContext
+  ): Array<{
+    id: string;
+    label: string;
+    value: string | number;
+    rawValueLabel?: string;
+  }> {
+    if (wheel.mode === 'numeric') {
+      const spec = wheel.numeric;
+      if (!spec) return [];
+      const values = this.generateNumericValues(spec, context);
+      return values.map((val) => {
+        const display = resolveNumericSliceDisplay(val, spec);
+        return {
+          id: `${wheel.id}_num_${val}`,
+          label: display.label,
+          value: val,
+          rawValueLabel: display.rawValueLabel,
+        };
+      });
+    }
 
-    const start =
+    return (wheel.items ?? []).map((item) => {
+      const resolvedValue = item.value !== undefined ? item.value : item.label;
+      return {
+        id: item.id,
+        label: item.label,
+        value: resolvedValue,
+        rawValueLabel: resolveTextItemRawValueLabel(item.label, resolvedValue),
+      };
+    });
+  }
+
+  private generateNumericValues(
+    spec: NumericWheelSpec,
+    context?: SpinContext,
+    startDelta = 0,
+    endDelta = 0
+  ): number[] {
+    const vars = context?.variables ?? {};
+    const baseStart =
       spec.startExpr && spec.startExpr.trim()
-        ? this.evaluator.evaluateNumber(spec.startExpr, { variables: context.variables }, spec.start)
+        ? this.evaluator.evaluateNumber(spec.startExpr, { variables: vars }, spec.start)
         : spec.start;
-    const end =
+    const baseEnd =
       spec.endExpr && spec.endExpr.trim()
-        ? this.evaluator.evaluateNumber(spec.endExpr, { variables: context.variables }, spec.end)
+        ? this.evaluator.evaluateNumber(spec.endExpr, { variables: vars }, spec.end)
         : spec.end;
+    const start = baseStart + startDelta;
+    const end = baseEnd + endDelta;
     const step = Math.max(0.0001, Math.abs(spec.step || 1));
 
     const values: number[] = [];
@@ -218,20 +272,112 @@ export class WheelEngine {
         values.push(Number(v.toFixed(4)));
       }
     }
+    return values;
+  }
 
-    const distConfig = wheel.distribution ?? { type: 'uniform' };
-    const strategy = this.distributions.get(distConfig.type);
-    const weights = strategy.computeWeights(values, distConfig, context, this.evaluator);
-    const unit = spec.unit ?? '';
+  private collectNumericDistributionDelta(
+    wheel: WheelConfig,
+    project: SpinProject,
+    context: SpinContext
+  ): Required<NumericDistributionDelta> {
+    const total: Required<NumericDistributionDelta> = {
+      startDelta: 0,
+      endDelta: 0,
+      centerDelta: 0,
+      spreadDelta: 0,
+      steepnessDelta: 0,
+    };
 
-    return values.map((val, idx) => ({
-      id: `${wheel.id}_num_${val}`,
-      label: unit ? `${val}${unit}` : String(val),
-      value: val,
-      weight: weights[idx] ?? 0,
-      tags: [],
-      multiplier: 1,
-    }));
+    for (const rule of wheel.sourceColumnRules ?? []) {
+      if (rule.scope !== 'wheel' || rule.sourceWheelId === wheel.id) continue;
+      const sourceWheel = project.wheels.find((w) => w.id === rule.sourceWheelId);
+      const matched = findMatchedColumnForRule(rule, sourceWheel, context);
+      const delta = matched?.distributionDelta;
+      if (!delta) continue;
+
+      if (Number.isFinite(delta.startDelta)) total.startDelta += delta.startDelta!;
+      if (Number.isFinite(delta.endDelta)) total.endDelta += delta.endDelta!;
+      if (Number.isFinite(delta.centerDelta)) total.centerDelta += delta.centerDelta!;
+      if (Number.isFinite(delta.spreadDelta)) total.spreadDelta += delta.spreadDelta!;
+      if (Number.isFinite(delta.steepnessDelta)) total.steepnessDelta += delta.steepnessDelta!;
+    }
+
+    return total;
+  }
+
+  private buildNumericCandidates(
+    wheel: WheelConfig,
+    project: SpinProject,
+    context: SpinContext
+  ): CandidateSlice[] {
+    const spec = wheel.numeric;
+    if (!spec) return [];
+
+    const delta = this.collectNumericDistributionDelta(wheel, project, context);
+    const values = this.generateNumericValues(
+      spec,
+      context,
+      delta.startDelta,
+      delta.endDelta
+    );
+    if (values.length === 0) return [];
+
+    const effectiveDist: DistributionConfig = {
+      ...(wheel.distribution ?? { type: 'uniform' }),
+    };
+    const minVal = Math.min(...values);
+    const maxVal = Math.max(...values);
+    const span = Math.max(1e-6, maxVal - minVal);
+
+    if (effectiveDist.type === 'normal') {
+      if (delta.centerDelta !== 0) {
+        let baseCenter = effectiveDist.center ?? (minVal + maxVal) / 2;
+        if (effectiveDist.centerExpr && effectiveDist.centerExpr.trim()) {
+          const evaluated = this.evaluator.evaluateNumber(
+            effectiveDist.centerExpr,
+            { variables: context.variables },
+            baseCenter
+          );
+          if (Number.isFinite(evaluated)) {
+            baseCenter = evaluated;
+          }
+        }
+        effectiveDist.center = baseCenter + delta.centerDelta;
+        effectiveDist.centerExpr = undefined;
+      }
+
+      if (delta.spreadDelta !== 0) {
+        const baseSpread = effectiveDist.spread ?? span * 0.22;
+        effectiveDist.spread = Math.max(0.1, baseSpread + delta.spreadDelta);
+      }
+    } else if (
+      (effectiveDist.type === 'decay' || effectiveDist.type === 'u-shape') &&
+      delta.steepnessDelta !== 0
+    ) {
+      const baseSteepness = effectiveDist.steepness ?? 2.5;
+      effectiveDist.steepness = baseSteepness + delta.steepnessDelta;
+    }
+
+    const strategy = this.distributions.get(effectiveDist.type);
+    const weights = strategy.computeWeights(
+      values,
+      effectiveDist,
+      context,
+      this.evaluator
+    );
+
+    return values.map((val, idx) => {
+      const display = resolveNumericSliceDisplay(val, spec);
+      return {
+        id: `${wheel.id}_num_${val}`,
+        label: display.label,
+        value: val,
+        rawValueLabel: display.rawValueLabel,
+        weight: weights[idx] ?? 0,
+        tags: [],
+        multiplier: 1,
+      };
+    });
   }
 
   private collectReferencedVars(wheel: WheelConfig, project: SpinProject): string[] {
@@ -255,6 +401,13 @@ export class WheelEngine {
 
     for (const rule of [...(project.globalTagRules ?? []), ...(wheel.tagRules ?? [])]) {
       addFrom(rule.whenExpr);
+    }
+
+    for (const rule of wheel.sourceColumnRules ?? []) {
+      const sourceWheel = project.wheels.find((w) => w.id === rule.sourceWheelId);
+      if (sourceWheel?.name.trim()) {
+        vars.add(sourceWheel.name);
+      }
     }
 
     return Array.from(vars);

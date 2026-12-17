@@ -1,18 +1,118 @@
-import React, { useMemo, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import type {
   DistributionConfig,
   DistributionType,
+  NumericRangeLabel,
   NumericWheelSpec,
   ResolvedWheel,
   SpinContext,
   WheelConfig,
 } from '../../core/types';
 import { defaultWheelEngine } from '../../core/WheelEngine';
+import { formatNumericRawLabel, normalizeNumericKey } from '../../core/valueFormat';
 import { i18n } from '../../core/i18n';
 import { generateFormulaFromPreset } from './textBatchParser';
-import { DistributionPreviewChart } from './DistributionPreviewChart';
 import { VariableChipBar, type UpstreamVarItem } from './VariableChipBar';
+
+/** 单值标注行内的数值键名输入框，失焦或确认后同步规范化数字键名，避免输入过程丢失焦点 */
+const AliasKeyInput: React.FC<{
+  valueKey: string;
+  onCommitKey: (nextKey: string) => void;
+}> = ({ valueKey, onCommitKey }) => {
+  const [text, setText] = useState(valueKey);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(valueKey);
+    }
+  }, [valueKey, focused]);
+
+  const commit = () => {
+    setFocused(false);
+    const trimmed = text.trim();
+    const parsed = Number(trimmed);
+    if (trimmed !== '' && Number.isFinite(parsed)) {
+      const normalized = normalizeNumericKey(parsed);
+      setText(normalized);
+      if (normalized !== valueKey) {
+        onCommitKey(normalized);
+      }
+    } else {
+      setText(valueKey);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className="alias-num-input mono-input"
+      value={text}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          (e.target as HTMLInputElement).blur();
+        }
+      }}
+    />
+  );
+};
+
+/** 区间边界数值输入框，允许清空、输入负号与小数后再提交，避免受控归零 */
+const AliasBoundInput: React.FC<{
+  value: number;
+  className?: string;
+  onCommit: (next: number) => void;
+}> = ({ value, className, onCommit }) => {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(value));
+    }
+  }, [value, focused]);
+
+  const handleChange = (raw: string) => {
+    setText(raw);
+    const trimmed = raw.trim();
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        onCommit(parsed);
+      }
+    }
+  };
+
+  const handleBlur = () => {
+    setFocused(false);
+    const trimmed = text.trim();
+    const parsed = Number(trimmed);
+    if (trimmed !== '' && Number.isFinite(parsed)) {
+      onCommit(parsed);
+      setText(String(parsed));
+    } else {
+      setText(String(value));
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      className={className}
+      value={text}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => handleChange(e.target.value)}
+      onBlur={handleBlur}
+    />
+  );
+};
 
 export interface NumericWheelEditorProps {
   wheel: WheelConfig;
@@ -58,6 +158,77 @@ export const NumericWheelEditor: React.FC<NumericWheelEditorProps> = ({
   const [focusedField, setFocusedField] = useState<
     'startExpr' | 'endExpr' | 'centerExpr' | 'formula'
   >('formula');
+  const [pickKey, setPickKey] = useState<string>('');
+  const [customAliasNum, setCustomAliasNum] = useState<string>('');
+  const [newAliasText, setNewAliasText] = useState<string>('');
+
+  const generatedValues = useMemo(
+    () =>
+      defaultWheelEngine
+        .getWheelOptionCatalog(wheel, context)
+        .map((opt) => opt.value)
+        .filter((v): v is number => typeof v === 'number' && Number.isFinite(v)),
+    [wheel, context]
+  );
+
+  const valueLabels = spec.valueLabels ?? {};
+  const rangeLabels = spec.rangeLabels ?? [];
+  const valueEntries = useMemo(
+    () =>
+      Object.entries(valueLabels).sort((a, b) => Number(a[0]) - Number(b[0])),
+    [valueLabels]
+  );
+
+  const effectivePickKey = useMemo(() => {
+    if (pickKey === '__custom__') return '__custom__';
+    if (
+      pickKey &&
+      generatedValues.some((v) => normalizeNumericKey(v) === pickKey)
+    ) {
+      return pickKey;
+    }
+    if (generatedValues.length > 0) {
+      const nextUnlabeled = generatedValues.find(
+        (v) => !(normalizeNumericKey(v) in valueLabels)
+      );
+      return normalizeNumericKey(nextUnlabeled ?? generatedValues[0]);
+    }
+    return '__custom__';
+  }, [pickKey, generatedValues, valueLabels]);
+
+  const commitValueLabels = (nextMap: Record<string, string>) => {
+    updateSpec({
+      valueLabels: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+    });
+  };
+
+  const commitRangeLabels = (nextList: NumericRangeLabel[]) => {
+    updateSpec({
+      rangeLabels: nextList.length > 0 ? nextList : undefined,
+    });
+  };
+
+  const handleAddSingleAlias = () => {
+    const numVal =
+      effectivePickKey === '__custom__'
+        ? Number(customAliasNum.trim())
+        : Number(effectivePickKey);
+    const trimmed = newAliasText.trim();
+    if (!Number.isFinite(numVal) || !trimmed) return;
+    const key = normalizeNumericKey(numVal);
+    commitValueLabels({ ...valueLabels, [key]: trimmed });
+    setNewAliasText('');
+    if (effectivePickKey === '__custom__') {
+      setCustomAliasNum('');
+    } else {
+      setPickKey('');
+    }
+  };
+
+  const canSubmitSingleAlias =
+    newAliasText.trim().length > 0 &&
+    (effectivePickKey !== '__custom__' ||
+      (customAliasNum.trim() !== '' && Number.isFinite(Number(customAliasNum))));
 
   const updateSpec = (patch: Partial<NumericWheelSpec>) => {
     onChange({
@@ -381,8 +552,213 @@ export const NumericWheelEditor: React.FC<NumericWheelEditorProps> = ({
         )}
       </div>
 
-      {/* 3. 实时分布预览小图 */}
-      <DistributionPreviewChart resolved={resolvedPreview} />
+      {/* 3. 数值文字标注（表面显示文字，背后真实数值参与计算） */}
+      <div className="editor-subsection">
+        <div className="subsection-head">
+          <span className="subsection-title">{t.valueAliasesTitle}</span>
+        </div>
+        <p className="field-hint">{t.valueAliasesHint}</p>
+
+        {/* 单值文字标注 */}
+        <div className="numeric-subhead">
+          <span>{t.singleValueAliasLabel}</span>
+        </div>
+
+        <div className="alias-add-row">
+          {generatedValues.length > 0 && (
+            <select
+              className="alias-value-select"
+              value={effectivePickKey}
+              onChange={(e) => setPickKey(e.target.value)}
+            >
+              {generatedValues.map((val) => {
+                const key = normalizeNumericKey(val);
+                const raw = formatNumericRawLabel(val, spec.unit);
+                const existing = valueLabels[key]?.trim();
+                return (
+                  <option key={key} value={key}>
+                    {existing ? `${raw}（${existing}）` : raw}
+                  </option>
+                );
+              })}
+              <option value="__custom__">自定义数值…</option>
+            </select>
+          )}
+
+          {effectivePickKey === '__custom__' && (
+            <input
+              type="number"
+              step="any"
+              className="alias-num-input mono-input"
+              placeholder="如 65"
+              value={customAliasNum}
+              onChange={(e) => setCustomAliasNum(e.target.value)}
+            />
+          )}
+
+          <input
+            type="text"
+            className="alias-text-input"
+            placeholder={t.aliasTextPlaceholder}
+            value={newAliasText}
+            onChange={(e) => setNewAliasText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleAddSingleAlias();
+              }
+            }}
+          />
+
+          <button
+            type="button"
+            className="text-action-btn"
+            disabled={!canSubmitSingleAlias}
+            onClick={handleAddSingleAlias}
+          >
+            <Plus size={12} />
+            <span>{t.addSingleAliasBtn}</span>
+          </button>
+        </div>
+
+        {valueEntries.length > 0 && (
+          <div className="alias-list">
+            {valueEntries.map(([key, alias]) => {
+              const numVal = Number(key);
+              const rawLabel = Number.isFinite(numVal)
+                ? formatNumericRawLabel(numVal, spec.unit)
+                : key;
+              return (
+                <div key={key} className="alias-row">
+                  <AliasKeyInput
+                    valueKey={key}
+                    onCommitKey={(nextKey) => {
+                      const nextMap = { ...valueLabels };
+                      const prevAlias = nextMap[key] ?? '';
+                      delete nextMap[key];
+                      nextMap[nextKey] = prevAlias;
+                      commitValueLabels(nextMap);
+                    }}
+                  />
+                  {spec.unit && <span className="alias-unit">{spec.unit}</span>}
+                  <span className="alias-arrow">→</span>
+                  <input
+                    type="text"
+                    className="alias-text-input"
+                    placeholder={t.aliasTextPlaceholder}
+                    value={alias}
+                    onChange={(e) =>
+                      commitValueLabels({
+                        ...valueLabels,
+                        [key]: e.target.value,
+                      })
+                    }
+                  />
+                  {alias.trim() && (
+                    <span className="alias-preview-tag">
+                      {rawLabel}（标注：{alias.trim()}）
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    onClick={() => {
+                      const nextMap = { ...valueLabels };
+                      delete nextMap[key];
+                      commitValueLabels(nextMap);
+                    }}
+                    title="删除单值标注"
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 区间文字标注 */}
+        <div className="numeric-subhead">
+          <span>{t.rangeAliasLabel}</span>
+          <button
+            type="button"
+            className="text-action-btn"
+            onClick={() => {
+              const newRange: NumericRangeLabel = {
+                id: `rlbl_${Date.now()}_${rangeLabels.length}`,
+                min: minVal,
+                max: maxVal,
+                label: '',
+              };
+              commitRangeLabels([...rangeLabels, newRange]);
+            }}
+          >
+            <Plus size={11} />
+            <span>{t.addRangeAliasBtn}</span>
+          </button>
+        </div>
+
+        {rangeLabels.length > 0 ? (
+          <div className="alias-list">
+            {rangeLabels.map((rng) => (
+              <div key={rng.id} className="range-alias-row">
+                <AliasBoundInput
+                  className="range-num-input mono-input"
+                  value={rng.min}
+                  onCommit={(nextMin) =>
+                    commitRangeLabels(
+                      rangeLabels.map((r) =>
+                        r.id === rng.id ? { ...r, min: nextMin } : r
+                      )
+                    )
+                  }
+                />
+                <span>~</span>
+                <AliasBoundInput
+                  className="range-num-input mono-input"
+                  value={rng.max}
+                  onCommit={(nextMax) =>
+                    commitRangeLabels(
+                      rangeLabels.map((r) =>
+                        r.id === rng.id ? { ...r, max: nextMax } : r
+                      )
+                    )
+                  }
+                />
+                {spec.unit && <span className="alias-unit">{spec.unit}</span>}
+                <span className="alias-arrow">→</span>
+                <input
+                  type="text"
+                  className="alias-text-input"
+                  placeholder={t.aliasTextPlaceholder}
+                  value={rng.label}
+                  onChange={(e) =>
+                    commitRangeLabels(
+                      rangeLabels.map((r) =>
+                        r.id === rng.id ? { ...r, label: e.target.value } : r
+                      )
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className="icon-btn-sm"
+                  onClick={() =>
+                    commitRangeLabels(rangeLabels.filter((r) => r.id !== rng.id))
+                  }
+                  title="删除区间标注"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          valueEntries.length === 0 && (
+            <div className="alias-empty-hint">{t.noAliasesHint}</div>
+          )
+        )}
+      </div>
     </div>
   );
 };

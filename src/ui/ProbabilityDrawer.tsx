@@ -1,6 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import type { ResolvedWheel, WheelConfig } from '../core/types';
+import { getRawNumericDisplay } from '../core/valueFormat';
 import { i18n } from '../core/i18n';
 
 export interface ProbabilityDrawerProps {
@@ -55,6 +56,11 @@ export const ProbabilityDrawer: React.FC<ProbabilityDrawerProps> = ({
             <tbody>
               {resolved.slices.map((slice) => {
                 const pct = (slice.probability * 100).toFixed(1);
+                const rawDisplay = getRawNumericDisplay(
+                  slice.label,
+                  slice.value,
+                  slice.rawValueLabel
+                );
                 return (
                   <tr key={slice.id}>
                     <td>
@@ -63,7 +69,16 @@ export const ProbabilityDrawer: React.FC<ProbabilityDrawerProps> = ({
                           className="prob-dot"
                           style={{ backgroundColor: slice.color }}
                         />
-                        <span>{slice.label}</span>
+                        {rawDisplay ? (
+                          <span className="prob-annotated">
+                            <strong>{rawDisplay}</strong>
+                            <span className="prob-alias-note">
+                              （标注：{slice.label}）
+                            </span>
+                          </span>
+                        ) : (
+                          <span>{slice.label}</span>
+                        )}
                       </div>
                     </td>
                     <td>

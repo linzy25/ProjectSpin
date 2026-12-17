@@ -14,13 +14,20 @@ import type { DistributionConfig, WheelItem } from '../../core/types';
 export function serializeItemsToBatchText(items: WheelItem[]): string {
   return items
     .map((item) => {
+      const head =
+        typeof item.value === 'number' &&
+        Number.isFinite(item.value) &&
+        String(item.value) !== item.label
+          ? `${item.label}=${item.value}`
+          : item.label;
+
       if (item.weightExpr && item.weightExpr.trim()) {
-        return `${item.label} : ${item.weightExpr.trim()}`;
+        return `${head} : ${item.weightExpr.trim()}`;
       }
       if (item.weight !== undefined && item.weight !== 1) {
-        return `${item.label} : ${item.weight}`;
+        return `${head} : ${item.weight}`;
       }
-      return item.label;
+      return head;
     })
     .join('\n');
 }
@@ -44,12 +51,20 @@ export function parseBatchTextToItems(
     if (!line) return;
 
     const colonIdx = findFirstSeparatorColon(line);
-    let label = line;
+    let labelPart = line;
     let weightPart = '';
 
     if (colonIdx > 0) {
-      label = line.slice(0, colonIdx).trim();
+      labelPart = line.slice(0, colonIdx).trim();
       weightPart = line.slice(colonIdx + 1).trim();
+    }
+
+    let label = labelPart;
+    let explicitNumericValue: number | undefined;
+    const aliasMatch = /^(.+?)\s*=\s*(-?\d+(?:\.\d+)?)$/.exec(labelPart);
+    if (aliasMatch) {
+      label = aliasMatch[1].trim();
+      explicitNumericValue = Number(aliasMatch[2]);
     }
     if (!label) return;
 
@@ -58,9 +73,11 @@ export function parseBatchTextToItems(
       id: existing?.id ?? `item_${Date.now()}_${index}`,
       label,
       value:
-        existing?.value !== undefined && existing.label === label
-          ? existing.value
-          : label,
+        explicitNumericValue !== undefined
+          ? explicitNumericValue
+          : existing?.value !== undefined && existing.label === label
+            ? existing.value
+            : label,
       color: existing?.color,
       jumpToWheelId: existing?.jumpToWheelId,
       tags: existing?.tags,

@@ -45,6 +45,14 @@ export interface WheelItem {
   multiplier?: number;
 }
 
+/** 数值区间文字标注（将区间内的数字显示为指定文字） */
+export interface NumericRangeLabel {
+  id: string;
+  min: number;
+  max: number;
+  label: string;
+}
+
 /** 数字区间转盘参数 */
 export interface NumericWheelSpec {
   /** 起始值（静态） */
@@ -59,6 +67,10 @@ export interface NumericWheelSpec {
   endExpr?: string;
   /** 显示单位后缀（例如 `cm`、`kg`） */
   unit?: string;
+  /** 单值文字标注映射（键为规范化数字字符串如 `"65"`，值为表面展示文字如 `"中等体重"`） */
+  valueLabels?: Record<string, string>;
+  /** 区间文字标注列表（单值标注优先级高于区间标注；多区间重叠时取后者） */
+  rangeLabels?: NumericRangeLabel[];
 }
 
 /** 概率分布配置（用于数字盘的预设曲线或自定义函数） */
@@ -95,6 +107,56 @@ export interface TagMultiplierRule {
   multiplier: number;
 }
 
+/** 多规则叠加方式：加加（默认，增量相加） | 乘加（连乘） */
+export type MultiplierStackMode = 'additive' | 'multiplicative';
+
+/** 数字区间乘数规则（用于将某一数值区间统一乘以指定倍率） */
+export interface NumericRangeMultiplier {
+  id: string;
+  min: number;
+  max: number;
+  multiplier: number;
+}
+
+/** 数字盘分布参数偏移量（命中该列时，在基础分布参数上做加减叠加） */
+export interface NumericDistributionDelta {
+  /** 起始值偏移（±） */
+  startDelta?: number;
+  /** 结束值偏移（±） */
+  endDelta?: number;
+  /** 正态分布峰值中心偏移（±） */
+  centerDelta?: number;
+  /** 正态分布宽度（标准差）偏移（±） */
+  spreadDelta?: number;
+  /** 衰减 / U型 曲线陡峭度偏移（±） */
+  steepnessDelta?: number;
+}
+
+/** 前置转盘结果的单个分组列（列内选项命中时触发相应乘数） */
+export interface SourceResultColumn {
+  id: string;
+  name: string;
+  /** 归入该列的前置转盘结果值/标签列表 */
+  values: Array<string | number>;
+  /** 命中该列时的默认效果乘数 */
+  defaultMultiplier: number;
+  /** 针对当前转盘特定选项 ID 的独立效果乘数（文本盘选项 ID 或数字盘 `${wheelId}_num_${val}`） */
+  itemMultipliers?: Record<string, number>;
+  /** 针对数字区间盘的区间效果乘数 */
+  numericRanges?: NumericRangeMultiplier[];
+  /** 针对数字盘分布参数的加减偏移（如峰值中心 ±5、起始/结束值 ±10 等） */
+  distributionDelta?: NumericDistributionDelta;
+}
+
+/** 基于某一前置转盘结果的分列乘数规则（可作用于整个转盘或单个选项） */
+export interface SourceColumnRule {
+  id: string;
+  sourceWheelId: string;
+  scope: 'wheel' | 'item';
+  targetItemId?: string;
+  columns: SourceResultColumn[];
+}
+
 /** 单个转盘完整配置 */
 export interface WheelConfig {
   id: string;
@@ -117,6 +179,10 @@ export interface WheelConfig {
   isBranchOnly?: boolean;
   /** 局部标签乘数规则（Phase 2 预留） */
   tagRules?: TagMultiplierRule[];
+  /** 前置转盘分列乘数规则列表 */
+  sourceColumnRules?: SourceColumnRule[];
+  /** 多条分列乘数规则叠加方式（默认 'additive' 加加） */
+  columnRuleStackMode?: MultiplierStackMode;
 }
 
 /** 一整套联动转盘项目（可导出为 JSON 分享或存入 GitHub） */
@@ -125,6 +191,8 @@ export interface SpinProject {
   name: string;
   description?: string;
   schemaVersion: number;
+  /** 内置预设修订号（用于无感自动更新本地未自定义的旧缓存） */
+  presetRevision?: number;
   wheels: WheelConfig[];
   /** 全局标签乘数规则（Phase 2 预留） */
   globalTagRules?: TagMultiplierRule[];
@@ -137,6 +205,8 @@ export interface SpinRecord {
   sliceId: string;
   label: string;
   value: string | number;
+  /** 当表面文字为数字的别名时，保留原始数字展示文本（如 `65kg`） */
+  rawValueLabel?: string;
   color: string;
   timestamp: number;
 }
@@ -153,6 +223,8 @@ export interface ResolvedSlice {
   id: string;
   label: string;
   value: string | number;
+  /** 当表面文字为数字的别名时，保留原始数字展示文本（如 `65kg`） */
+  rawValueLabel?: string;
   weight: number;
   /** 归一化后的概率（0 ~ 1） */
   probability: number;

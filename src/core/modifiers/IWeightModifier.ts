@@ -5,6 +5,8 @@ export interface CandidateSlice {
   id: string;
   label: string;
   value: string | number;
+  /** 当表面文字为数字的别名时，保留原始数字展示文本（如 `65kg`） */
+  rawValueLabel?: string;
   weight: number;
   color?: string;
   tags: string[];

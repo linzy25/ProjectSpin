@@ -5,7 +5,9 @@ import {
   EyeOff,
   List,
   Monitor,
+  PauseCircle,
   PlayCircle,
+  Settings,
   SlidersHorizontal,
   Smartphone,
   SquarePen,
@@ -19,32 +21,127 @@ import type {
   WheelConfig,
 } from './core/types';
 import { defaultWheelEngine } from './core/WheelEngine';
+import {
+  AUTO_SPEECH_MAX_EXTRA_MS,
+  AUTO_SPEECH_POLL_MS,
+  SPIN_SPEED_DURATION_MS,
+  resolveAutoPlayStep,
+  type AutoPausePace,
+  type SpinSpeed,
+} from './core/autoPlay';
 import { i18n } from './core/i18n';
 import {
   defaultStorage,
   exportProjectToJson,
   importProjectFromJson,
+  resolveInitialProject,
+  type InitialProjectResolution,
 } from './store/StorageAdapter';
-import { LIFE_PROFILE_PRESET } from './presets/lifeProfilePreset';
+import {
+  BUILTIN_PRESETS,
+  DEFAULT_PRESET,
+  clonePreset,
+  findBuiltinPreset,
+} from './presets';
 import { WheelCanvas } from './ui/WheelCanvas';
 import { HistoryStrip } from './ui/HistoryStrip';
 import { WheelListView } from './ui/WheelListView';
 import { ProbabilityDrawer } from './ui/ProbabilityDrawer';
+import { SettingsDrawer } from './ui/SettingsDrawer';
 import { WheelEditorDrawer } from './ui/editor/WheelEditorDrawer';
 import { spinSound } from './ui/sound';
 
 type ViewMode = 'wheel' | 'list';
 type StageLayout = 'portrait' | 'wide';
 
+const PREFS_STORAGE_KEY = 'projectspin:prefs:v1';
+
+interface StagePrefs {
+  soundEnabled: boolean;
+  voiceEnabled: boolean;
+  autoSpin: boolean;
+  autoShowDirectory: boolean;
+  spinSpeed: SpinSpeed;
+  autoPause: AutoPausePace;
+}
+
+const DEFAULT_STAGE_PREFS: StagePrefs = {
+  soundEnabled: true,
+  voiceEnabled: true,
+  autoSpin: true,
+  autoShowDirectory: true,
+  spinSpeed: 'normal',
+  autoPause: 'normal',
+};
+
+function isSpinSpeed(v: unknown): v is SpinSpeed {
+  return v === 'normal' || v === 'fast' || v === 'turbo';
+}
+
+function isAutoPausePace(v: unknown): v is AutoPausePace {
+  return v === 'short' || v === 'normal' || v === 'long';
+}
+
+function loadStagePrefs(): StagePrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return DEFAULT_STAGE_PREFS;
+    const parsed = JSON.parse(raw) as Partial<StagePrefs>;
+    return {
+      soundEnabled:
+        typeof parsed.soundEnabled === 'boolean'
+          ? parsed.soundEnabled
+          : DEFAULT_STAGE_PREFS.soundEnabled,
+      voiceEnabled:
+        typeof parsed.voiceEnabled === 'boolean'
+          ? parsed.voiceEnabled
+          : DEFAULT_STAGE_PREFS.voiceEnabled,
+      autoSpin:
+        typeof parsed.autoSpin === 'boolean'
+          ? parsed.autoSpin
+          : DEFAULT_STAGE_PREFS.autoSpin,
+      autoShowDirectory:
+        typeof parsed.autoShowDirectory === 'boolean'
+          ? parsed.autoShowDirectory
+          : DEFAULT_STAGE_PREFS.autoShowDirectory,
+      spinSpeed: isSpinSpeed(parsed.spinSpeed)
+        ? parsed.spinSpeed
+        : DEFAULT_STAGE_PREFS.spinSpeed,
+      autoPause: isAutoPausePace(parsed.autoPause)
+        ? parsed.autoPause
+        : DEFAULT_STAGE_PREFS.autoPause,
+    };
+  } catch {
+    return DEFAULT_STAGE_PREFS;
+  }
+}
+
+function saveStagePrefs(prefs: StagePrefs): void {
+  try {
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // 忽略无痕模式或存储受限错误
+  }
+}
+
 export const App: React.FC = () => {
+  // 解析启动套盘（若内置预设修订号已更新且用户未手工改动过，自动无感升级）
+  const initResolutionRef = useRef<InitialProjectResolution | null>(null);
+  if (initResolutionRef.current === null) {
+    initResolutionRef.current = resolveInitialProject(
+      defaultStorage.loadProject(),
+      defaultStorage.isProjectCustomized(),
+      findBuiltinPreset,
+      DEFAULT_PRESET
+    );
+  }
+
   // 套盘状态（自动持久化到 LocalStorage）
   const [project, setProject] = useState<SpinProject>(
-    () => defaultStorage.loadProject() ?? LIFE_PROFILE_PRESET
+    () => initResolutionRef.current!.project
   );
   const [records, setRecords] = useState<SpinRecord[]>(() =>
-    defaultStorage.loadHistory(
-      (defaultStorage.loadProject() ?? LIFE_PROFILE_PRESET).id
-    )
+    defaultStorage.loadHistory(project.id)
   );
 
   // 舞台与导航状态
@@ -63,10 +160,28 @@ export const App: React.FC = () => {
 
   // 录屏与辅助偏好
   const [stageLayout, setStageLayout] = useState<StageLayout>('portrait');
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(
+    () => loadStagePrefs().soundEnabled
+  );
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(
+    () => loadStagePrefs().voiceEnabled
+  );
   const [showHistory, setShowHistory] = useState(true);
   const [autoAdvance, setAutoAdvance] = useState(false);
+  const [autoSpin, setAutoSpin] = useState<boolean>(
+    () => loadStagePrefs().autoSpin
+  );
+  const [autoShowDirectory, setAutoShowDirectory] = useState<boolean>(
+    () => loadStagePrefs().autoShowDirectory
+  );
+  const [spinSpeed, setSpinSpeed] = useState<SpinSpeed>(
+    () => loadStagePrefs().spinSpeed
+  );
+  const [autoPause, setAutoPause] = useState<AutoPausePace>(
+    () => loadStagePrefs().autoPause
+  );
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [editorState, setEditorState] = useState<{
     mode: 'create' | 'edit';
     wheel: WheelConfig;
@@ -86,7 +201,35 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     spinSound.enabled = soundEnabled;
+    if (!soundEnabled) {
+      spinSound.stopSpeech();
+    }
   }, [soundEnabled]);
+
+  useEffect(() => {
+    spinSound.speakResult = voiceEnabled;
+    if (!voiceEnabled) {
+      spinSound.stopSpeech();
+    }
+  }, [voiceEnabled]);
+
+  useEffect(() => {
+    saveStagePrefs({
+      soundEnabled,
+      voiceEnabled,
+      autoSpin,
+      autoShowDirectory,
+      spinSpeed,
+      autoPause,
+    });
+  }, [
+    soundEnabled,
+    voiceEnabled,
+    autoSpin,
+    autoShowDirectory,
+    spinSpeed,
+    autoPause,
+  ]);
 
   // 清理自动跳转定时器
   const clearAdvanceTimer = useCallback(() => {
@@ -104,6 +247,19 @@ export const App: React.FC = () => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2400);
   }, []);
+
+  // 启动时若检测到旧缓存被自动升级至最新内置预设，给出轻提示
+  useEffect(() => {
+    const res = initResolutionRef.current;
+    if (res?.status === 'auto-upgraded') {
+      showToast(
+        i18n.format(i18n.dict.list.presetAutoUpgradedToast, {
+          name: res.project.name,
+          rev: res.latestRevision,
+        })
+      );
+    }
+  }, [showToast]);
 
   // 构建运行时上下文并计算当前转盘的动态扇区
   const context = useMemo(
@@ -144,7 +300,7 @@ export const App: React.FC = () => {
     [clearAdvanceTimer]
   );
 
-  // 点击旋转
+  // 点击旋转（纯触发，供手动旋转与全自动状态机共用）
   const handleSpin = useCallback(() => {
     if (isSpinning || resolvedWheel.isEmpty || !activeWheel) return;
     clearAdvanceTimer();
@@ -156,6 +312,40 @@ export const App: React.FC = () => {
     setIsSpinning(true);
     setSpinTrigger((prev) => prev + 1);
   }, [isSpinning, resolvedWheel, activeWheel, clearAdvanceTimer]);
+
+  // 用户主动点击圆盘或「点击旋转」按钮时停止全自动托管，切回手动控制
+  const handleManualSpin = useCallback(() => {
+    if (autoAdvance) {
+      setAutoAdvance(false);
+    }
+    handleSpin();
+  }, [autoAdvance, handleSpin]);
+
+  // 顶栏与设置共用的全自动托管切换（在用户手势中预解锁音效与语音）
+  const handleToggleAutoPlay = useCallback(() => {
+    if (autoAdvance) {
+      clearAdvanceTimer();
+      setAutoAdvance(false);
+      showToast(i18n.dict.stage.autoPlayPausedToast);
+      return;
+    }
+
+    spinSound.unlock();
+    if (viewMode === 'wheel' && winnerSliceId && !recommendedNextId) {
+      showToast(i18n.dict.stage.autoPlayAlreadyEndToast);
+      return;
+    }
+
+    setAutoAdvance(true);
+    showToast(i18n.dict.stage.autoPlayStartedToast);
+  }, [
+    autoAdvance,
+    clearAdvanceTimer,
+    viewMode,
+    winnerSliceId,
+    recommendedNextId,
+    showToast,
+  ]);
 
   // “先退到目录再进入下一盘”的丝滑演出流
   const handleAdvanceViaDirectory = useCallback(
@@ -187,6 +377,7 @@ export const App: React.FC = () => {
         sliceId: slice.id,
         label: slice.label,
         value: slice.value,
+        rawValueLabel: slice.rawValueLabel,
         color: slice.color,
         timestamp: Date.now(),
       };
@@ -208,27 +399,146 @@ export const App: React.FC = () => {
         slice
       );
       setRecommendedNextId(nextId);
-
-      // 若开启“自动退回目录再进入”，在停顿欣赏结果 1.2s 后自动退回目录并进入下一盘
-      if (autoAdvance && nextId) {
-        advanceTimerRef.current = window.setTimeout(() => {
-          handleAdvanceViaDirectory(nextId);
-        }, 1200);
-      }
     },
-    [activeWheel, project, autoAdvance, handleAdvanceViaDirectory]
+    [activeWheel, project]
   );
 
-  // 空格键快捷演出控制：在转盘页按空格旋转，停转后再按空格直接退回目录进入下一盘
+  // 全自动连抽核心调度循环：自动起转 -> 等停转与语音读完 -> 目录过渡/直切 -> 下一盘起转
+  useEffect(() => {
+    const action = resolveAutoPlayStep({
+      enabled: autoAdvance,
+      pausedByModal: editorState !== null || inspectorOpen || settingsOpen,
+      viewMode,
+      isSpinning,
+      hasWinner: Boolean(winnerSliceId),
+      isEmptyWheel: resolvedWheel.isEmpty,
+      activeWheelId: activeWheel?.id ?? null,
+      recommendedNextId,
+      autoSpin,
+      autoShowDirectory,
+      pausePace: autoPause,
+    });
+
+    if (action.type === 'idle') return undefined;
+
+    if (action.type === 'stop-empty') {
+      setAutoAdvance(false);
+      showToast(i18n.dict.stage.autoPlayEmptyStopToast);
+      return undefined;
+    }
+
+    let timerId: number | null = null;
+    let cancelled = false;
+    const speechWaitStart = { current: 0 };
+
+    const executeAction = () => {
+      if (cancelled) return;
+      switch (action.type) {
+        case 'enter-wheel':
+          handleEnterWheel(action.wheelId);
+          break;
+        case 'spin':
+          handleSpin();
+          break;
+        case 'advance-to-list':
+          setRecommendedNextId(recommendedNextId);
+          setViewMode('list');
+          break;
+        case 'advance-direct':
+          handleEnterWheel(action.wheelId);
+          break;
+        case 'complete':
+          setAutoAdvance(false);
+          showToast(
+            i18n.format(i18n.dict.stage.autoPlayCompletedToast, {
+              count: records.length,
+            })
+          );
+          break;
+      }
+    };
+
+    const needsSpeechCheck =
+      (action.type === 'advance-to-list' ||
+        action.type === 'advance-direct' ||
+        action.type === 'complete') &&
+      soundEnabled &&
+      voiceEnabled;
+
+    const scheduleExecuteOrWaitSpeech = () => {
+      if (cancelled) return;
+      if (
+        needsSpeechCheck &&
+        spinSound.isSpeaking() &&
+        Date.now() - speechWaitStart.current < AUTO_SPEECH_MAX_EXTRA_MS
+      ) {
+        timerId = window.setTimeout(
+          scheduleExecuteOrWaitSpeech,
+          AUTO_SPEECH_POLL_MS
+        );
+        return;
+      }
+      executeAction();
+    };
+
+    timerId = window.setTimeout(() => {
+      speechWaitStart.current = Date.now();
+      scheduleExecuteOrWaitSpeech();
+    }, action.delayMs);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [
+    autoAdvance,
+    editorState,
+    inspectorOpen,
+    settingsOpen,
+    viewMode,
+    isSpinning,
+    winnerSliceId,
+    resolvedWheel.isEmpty,
+    activeWheel,
+    recommendedNextId,
+    autoSpin,
+    autoShowDirectory,
+    autoPause,
+    soundEnabled,
+    voiceEnabled,
+    records.length,
+    handleEnterWheel,
+    handleSpin,
+    showToast,
+  ]);
+
+  // 键盘快捷键：Escape 暂停全自动；Space 在全自动运行中用于暂停，否则控制旋转/进下一盘
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (editorState !== null || inspectorOpen || settingsOpen) return;
+
+      if (e.code === 'Escape' && autoAdvance) {
+        e.preventDefault();
+        clearAdvanceTimer();
+        setAutoAdvance(false);
+        showToast(i18n.dict.stage.autoPlayPausedToast);
+        return;
+      }
+
       if (e.code !== 'Space') return;
-      if (editorState !== null || inspectorOpen) return;
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'BUTTON', 'SELECT'].includes(target.tagName)) {
         return;
       }
       e.preventDefault();
+      if (autoAdvance) {
+        clearAdvanceTimer();
+        setAutoAdvance(false);
+        showToast(i18n.dict.stage.autoPlayPausedToast);
+        return;
+      }
       if (viewMode === 'list') {
         if (recommendedNextId) {
           handleEnterWheel(recommendedNextId);
@@ -247,20 +557,25 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    autoAdvance,
     viewMode,
     isSpinning,
     winnerSliceId,
     recommendedNextId,
     editorState,
     inspectorOpen,
+    settingsOpen,
+    clearAdvanceTimer,
     handleSpin,
     handleEnterWheel,
     handleAdvanceViaDirectory,
+    showToast,
   ]);
 
   // 清空本局历史记录
   const handleClearHistory = () => {
     clearAdvanceTimer();
+    setAutoAdvance(false);
     setRecords([]);
     setWinnerSliceId(null);
     setRecommendedNextId(null);
@@ -286,6 +601,9 @@ export const App: React.FC = () => {
   const handleImportJson = (raw: string) => {
     try {
       const imported = importProjectFromJson(raw);
+      clearAdvanceTimer();
+      setAutoAdvance(false);
+      defaultStorage.setProjectCustomized(true);
       setProject(imported);
       setRecords([]);
       setWinnerSliceId(null);
@@ -297,20 +615,29 @@ export const App: React.FC = () => {
     }
   };
 
-  // 恢复默认内置人生档案套盘
-  const handleResetPreset = () => {
-    setProject(LIFE_PROFILE_PRESET);
-    setRecords([]);
-    setWinnerSliceId(null);
-    setRecommendedNextId(null);
-    setActiveWheelId(LIFE_PROFILE_PRESET.wheels[0].id);
-    defaultStorage.clearHistory(LIFE_PROFILE_PRESET.id);
-    showToast('已恢复默认「随机人生档案（联动版）」');
-  };
+  // 切换或重置内置预设套盘
+  const handleSelectPreset = useCallback(
+    (preset: SpinProject) => {
+      clearAdvanceTimer();
+      setAutoAdvance(false);
+      defaultStorage.setProjectCustomized(false);
+      const next = clonePreset(preset);
+      setProject(next);
+      setRecords([]);
+      setWinnerSliceId(null);
+      setTargetSlice(null);
+      setRecommendedNextId(null);
+      setActiveWheelId(next.wheels[0]?.id ?? '');
+      defaultStorage.clearHistory(next.id);
+      showToast(i18n.format(i18n.dict.list.presetSwitchedToast, { name: next.name }));
+    },
+    [clearAdvanceTimer, showToast]
+  );
 
   // ====== 转盘目录 CRUD ======
   const handleOpenCreateWheel = () => {
     clearAdvanceTimer();
+    setAutoAdvance(false);
     const newWheel: WheelConfig = {
       id: `wheel_${Date.now()}`,
       name: `转盘 ${project.wheels.length + 1}`,
@@ -332,6 +659,7 @@ export const App: React.FC = () => {
 
   const handleSaveWheel = (saved: WheelConfig) => {
     if (!editorState) return;
+    defaultStorage.setProjectCustomized(true);
     if (editorState.mode === 'create') {
       setProject((prev) => ({
         ...prev,
@@ -361,6 +689,7 @@ export const App: React.FC = () => {
   };
 
   const handleDuplicateWheel = (wheel: WheelConfig) => {
+    defaultStorage.setProjectCustomized(true);
     const cloned = JSON.parse(JSON.stringify(wheel)) as WheelConfig;
     const suffix = Date.now();
     cloned.id = `wheel_${suffix}`;
@@ -390,6 +719,7 @@ export const App: React.FC = () => {
     );
     if (!ok) return;
 
+    defaultStorage.setProjectCustomized(true);
     const remaining = project.wheels.filter((w) => w.id !== wheel.id);
     setProject((prev) => ({ ...prev, wheels: remaining }));
     setRecords((prev) => prev.filter((r) => r.wheelId !== wheel.id));
@@ -404,6 +734,7 @@ export const App: React.FC = () => {
   };
 
   const handleMoveWheel = (wheelId: string, delta: -1 | 1) => {
+    defaultStorage.setProjectCustomized(true);
     setProject((prev) => {
       const idx = prev.wheels.findIndex((w) => w.id === wheelId);
       const targetIdx = idx + delta;
@@ -460,11 +791,21 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className={`pill-toggle ${autoAdvance ? 'is-active' : ''}`}
-                onClick={() => setAutoAdvance((v) => !v)}
+                onClick={handleToggleAutoPlay}
                 title={autoAdvance ? tStage.autoAdvanceOn : tStage.autoAdvanceOff}
               >
-                <PlayCircle size={14} />
-                <span>{autoAdvance ? '连播:开' : '连播:关'}</span>
+                {autoAdvance ? (
+                  <>
+                    <PauseCircle size={14} />
+                    <span className="auto-pulse-dot" />
+                    <span>{tStage.autoPlayRunning}</span>
+                  </>
+                ) : (
+                  <>
+                    <PlayCircle size={14} />
+                    <span>{tStage.autoPlayStart}</span>
+                  </>
+                )}
               </button>
               <button
                 type="button"
@@ -484,6 +825,14 @@ export const App: React.FC = () => {
                   <Smartphone size={18} />
                 )}
               </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setSettingsOpen(true)}
+                title={tStage.settings}
+              >
+                <Settings size={18} />
+              </button>
             </div>
           </header>
 
@@ -493,6 +842,7 @@ export const App: React.FC = () => {
               records={records}
               activeWheelId={activeWheel?.id ?? ''}
               onSelectWheel={(id) => {
+                setAutoAdvance(false);
                 setViewMode('list');
                 window.setTimeout(() => handleEnterWheel(id), 220);
               }}
@@ -509,6 +859,7 @@ export const App: React.FC = () => {
               onClick={() => {
                 if (!isSpinning) {
                   clearAdvanceTimer();
+                  setAutoAdvance(false);
                   setViewMode('list');
                 }
               }}
@@ -556,9 +907,10 @@ export const App: React.FC = () => {
                 spinTrigger={spinTrigger}
                 targetSlice={targetSlice}
                 winnerSliceId={winnerSliceId}
+                spinDurationMs={SPIN_SPEED_DURATION_MS[spinSpeed]}
                 onPointerChange={setPointerSlice}
                 onSpinComplete={handleSpinComplete}
-                onWheelClick={handleSpin}
+                onWheelClick={handleManualSpin}
               />
             )}
 
@@ -591,7 +943,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className={`spin-pill-btn ${hasWinner ? 'has-winner' : ''}`}
-                onClick={handleSpin}
+                onClick={handleManualSpin}
                 disabled={isSpinning || resolvedWheel.isEmpty}
               >
                 {isSpinning ? tStage.spinning : tStage.spinButton}
@@ -614,6 +966,8 @@ export const App: React.FC = () => {
         <div className={`list-overlay ${viewMode === 'list' ? 'is-open' : ''}`}>
           <WheelListView
             project={project}
+            presets={BUILTIN_PRESETS}
+            isOpen={viewMode === 'list'}
             context={context}
             activeWheelId={activeWheel?.id ?? ''}
             recommendedNextWheelId={recommendedNextId}
@@ -629,7 +983,7 @@ export const App: React.FC = () => {
             onMoveWheel={handleMoveWheel}
             onExportJson={handleExportJson}
             onImportJson={handleImportJson}
-            onResetPreset={handleResetPreset}
+            onSelectPreset={handleSelectPreset}
           />
         </div>
 
@@ -642,6 +996,28 @@ export const App: React.FC = () => {
             onClose={() => setInspectorOpen(false)}
           />
         )}
+
+        {/* 偏好设置抽屉（含音效、平淡女声播报与全自动连抽节奏控制） */}
+        <SettingsDrawer
+          open={settingsOpen}
+          soundEnabled={soundEnabled}
+          voiceEnabled={voiceEnabled}
+          autoAdvance={autoAdvance}
+          autoSpin={autoSpin}
+          autoShowDirectory={autoShowDirectory}
+          spinSpeed={spinSpeed}
+          autoPause={autoPause}
+          showHistory={showHistory}
+          onToggleSound={() => setSoundEnabled((v) => !v)}
+          onToggleVoice={() => setVoiceEnabled((v) => !v)}
+          onToggleAutoAdvance={handleToggleAutoPlay}
+          onToggleAutoSpin={() => setAutoSpin((v) => !v)}
+          onToggleAutoShowDirectory={() => setAutoShowDirectory((v) => !v)}
+          onChangeSpinSpeed={setSpinSpeed}
+          onChangeAutoPause={setAutoPause}
+          onToggleShowHistory={() => setShowHistory((v) => !v)}
+          onClose={() => setSettingsOpen(false)}
+        />
 
         {/* 可视化转盘编辑器（文本快写/精调 + 数字预设曲线/实时预览/自定义公式） */}
         {editorState && (

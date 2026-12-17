@@ -1,9 +1,15 @@
 import React from 'react';
+import {
+  formatBackendAnnotatedValue,
+  formatCompactAnnotatedValue,
+} from '../../core/valueFormat';
 import { i18n } from '../../core/i18n';
 
 export interface UpstreamVarItem {
   name: string;
   currentValue?: string | number;
+  currentLabel?: string;
+  currentRawValueLabel?: string;
 }
 
 export interface VariableChipBarProps {
@@ -32,6 +38,26 @@ export const VariableChipBar: React.FC<VariableChipBarProps> = ({
         <div className="var-chip-bar">
           {vars.map((v) => {
             const token = formatVarToken(v.name);
+            const labelStr = v.currentLabel ?? String(v.currentValue ?? '');
+            const compactVal =
+              v.currentValue !== undefined
+                ? v.currentRawValueLabel
+                  ? formatCompactAnnotatedValue(
+                      labelStr,
+                      v.currentValue,
+                      v.currentRawValueLabel
+                    )
+                  : String(v.currentValue)
+                : undefined;
+            const fullTitle =
+              v.currentValue !== undefined && v.currentRawValueLabel
+                ? `插入 ${token}（当前背后值：${formatBackendAnnotatedValue(
+                    labelStr,
+                    v.currentValue,
+                    v.currentRawValueLabel
+                  )}）`
+                : `插入 ${token}`;
+
             return (
               <button
                 key={v.name}
@@ -39,11 +65,11 @@ export const VariableChipBar: React.FC<VariableChipBarProps> = ({
                 className="var-chip-btn"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onInsertVar(token)}
-                title={`插入 ${token}`}
+                title={fullTitle}
               >
                 <span className="var-chip-name">{token}</span>
-                {v.currentValue !== undefined && (
-                  <span className="var-chip-val">={String(v.currentValue)}</span>
+                {compactVal !== undefined && (
+                  <span className="var-chip-val">={compactVal}</span>
                 )}
               </button>
             );
